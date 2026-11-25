@@ -1,0 +1,43 @@
+- name: Configure web servers
+  hosts: web
+  vars:
+    app_user: deploy
+    packages:
+      - nginx
+      - curl
+      - htop
+
+  tasks:
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install packages
+      ansible.builtin.apt:
+        name: '{{ packages }}'
+        state: present
+
+    - name: Create deploy user
+      ansible.builtin.user:
+        name: '{{ app_user }}'
+        shell: /bin/bash
+        create_home: true
+
+    - name: Deploy index page from template
+      ansible.builtin.template:
+        src: templates/index.html.j2
+        dest: /var/www/html/index.html
+        mode: '0644'
+
+    - name: Start nginx
+      ansible.builtin.command: nginx
+      args:
+        creates: /run/nginx.pid
+
+    - name: Check the site responds
+      ansible.builtin.uri:
+        url: http://localhost
+        return_content: true
+      register: site
+      failed_when: "'Managed by Ansible' not in site.content"

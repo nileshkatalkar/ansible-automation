@@ -1,0 +1,35 @@
+name: ansible-lab
+
+services:
+  control:
+    build: ./control
+    container_name: lab-control
+    working_dir: /work
+    environment:
+      - ANSIBLE_HOST_KEY_CHECKING=False
+    command: sh -c "mkdir -p /root/.ssh && cp /keys/lab_key /root/.ssh/id_ed25519 && chmod 600 /root/.ssh/id_ed25519 && sleep infinity"
+    volumes:
+      - ./:/work
+      - ./keys:/keys:ro
+    depends_on:
+      - app1
+      - app2
+    networks: [lab]
+
+  app1:
+    build:
+      context: .
+      dockerfile: targets/Dockerfile
+    container_name: lab-app1
+    networks: [lab]
+
+  app2:
+    build:
+      context: .
+      dockerfile: targets/Dockerfile
+    container_name: lab-app2
+    networks: [lab]
+
+networks:
+  lab:
+    name: ansible-lab-net
