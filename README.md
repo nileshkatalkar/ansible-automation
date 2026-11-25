@@ -162,12 +162,12 @@ This removes the containers and the lab network; your repository and SSH keys ar
 Override variables without editing the playbook using extra variables:
 
 ```bash
-docker compose exec control ansible-playbook \
-  -i inventory.ini \
-  -e 'app_user=admin' \
-  -e 'packages=["nginx","curl"]' \
-  site.yml
+docker compose exec control ansible-playbook -i inventory.ini -e "app_user=admin" -e "packages=['nginx','curl']" site.yml
 ```
+
+This single-line form works in Bash, PowerShell, and `cmd.exe`. If you prefer to split a
+command across lines, use `\` in Bash, `` ` `` in PowerShell, or `^` in `cmd.exe` — do not
+mix the shells' continuation characters.
 
 To add another target, add its hostname to the `[web]` group in `inventory.ini` and make sure
 the control container can reach it over the Docker network.
