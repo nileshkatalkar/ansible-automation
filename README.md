@@ -1,4 +1,4 @@
-# Ansible Automation Lab
+# Server Automation with Ansible and Bash (Docker Lab)
 
 ![Ansible](https://img.shields.io/badge/Ansible-10.5.0-1E4E67?logo=ansible&logoColor=white)
 ![Docker Compose](https://img.shields.io/badge/Docker%20Compose-v2-2496ED?logo=docker&logoColor=white)
@@ -23,74 +23,83 @@ No Ansible installation on your host is needed — everything runs inside contai
 - **Idempotent** — a second playbook run reports `changed=0` for every task.
 - **Standalone health check** script for quick post-run validation.
 
+## What this project demonstrates
+
+- **Configuration management:** one playbook installs packages, creates a user, deploys a templated web page, and starts nginx on every server.
+- **Idempotency:** running the playbook a second time changes nothing, because the servers already match the desired state.
+- **Agentless automation:** Ansible connects over SSH, and the servers need nothing installed except Python and an SSH server.
+- **Bash scripting:** a health-check script that reports OK or FAIL per server and returns a proper exit code.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Lab [Private Docker network: ansible-lab-net]
+        C["lab-control<br/>Ansible + curl"]
+        A1["lab-app1<br/>Ubuntu + sshd"]
+        A2["lab-app2<br/>Ubuntu + sshd"]
+        C -- "SSH (key-based)" --> A1
+        C -- "SSH (key-based)" --> A2
+        C -. "HTTP health check" .-> A1
+        C -. "HTTP health check" .-> A2
+    end
+```
+
+| Container | Role |
+|-----------|------|
+| `lab-control` | The control node: runs Ansible and the health-check script |
+| `lab-app1`, `lab-app2` | The managed servers (Ubuntu 24.04 with an SSH server) |
+
+The lab is isolated on purpose. It publishes **no ports** to the host, uses its own private network, and does not mount the Docker socket. All containers are named `lab-*` and belong to one Compose project, so the whole lab can be removed with a single command without touching anything else on the machine.
+
 ## Project structure
 
-```text
+```
 ansible-automation/
-├── docker-compose.yml       # control + app1 + app2 services, private network
-├── inventory.ini            # [web] group and Ansible connection variables
-├── site.yml                 # main playbook
 ├── control/
-│   └── Dockerfile           # python:3.12 + ansible 10.5.0
+│   └── Dockerfile              # Control node: Python + Ansible
 ├── targets/
-│   └── Dockerfile           # Ubuntu 24.04 + openssh-server + python3
-├── keys/                    # SSH keypair (git-ignored — never commit the private key)
-│   ├── lab_key
-│   └── lab_key.pub
+│   └── Dockerfile              # Managed servers: Ubuntu + sshd + Python
 ├── templates/
-│   └── index.html.j2        # Jinja2 template deployed to /var/www/html/index.html
+│   └── index.html.j2           # Jinja2 template for the web page
 ├── scripts/
-│   └── health_check.sh      # HTTP check for both targets
-├── docs/                    # screenshots used in this README
+│   └── health_check.sh         # Bash health-check script
+├── inventory.ini               # Which servers Ansible manages
+├── site.yml                    # The playbook
+├── docker-compose.yml          # Defines the lab
+├── .gitattributes              # Forces LF line endings for shell scripts
+├── .gitignore                  # Keeps the lab SSH key out of Git
+├── docs/                       # Screenshots used in this README
 └── README.md
 ```
 
-## Prerequisites
+## Run it
 
-- Docker Engine with **Docker Compose v2** (`docker compose ...` syntax).
-- Git.
-- An SSH keypair at `keys/lab_key` and `keys/lab_key.pub` (created below).
-
-The lab does not publish any ports to your host; all traffic stays on the `ansible-lab-net`
-Docker network.
-
-## Quick start
-
-### 1. Clone the repository
+### 1. Create a throwaway SSH key for the lab
 
 ```bash
-git clone git@github.com:nileshkatalkar/ansible-automation.git
-cd ansible-automation
+mkdir keys
+ssh-keygen -t ed25519 -f keys/lab_key
 ```
 
-### 2. Create the lab SSH key
+Press Enter at both passphrase prompts. This key is used only inside the lab, and the `keys/` folder is in `.gitignore`, so it is never committed.
 
-The `keys/` directory is git-ignored, so the keypair is created locally. The public key is
-baked into the target images at build time.
+### 2. Start the lab
 
 ```bash
-mkdir -p keys
-ssh-keygen -t ed25519 -f keys/lab_key -N ""
+docker compose up -d --build
+docker compose ps
 ```
 
-On Windows PowerShell, create the directory like this instead:
+All three containers should be `Up`.
 
-```powershell
-New-Item -ItemType Directory -Force keys
-ssh-keygen -t ed25519 -f keys/lab_key   # press Enter twice for an empty passphrase
-```
-
-### 3. Start the lab
+### 3. Test the connection
 
 ```bash
-docker compose up --build -d
+docker compose exec control ansible all -i inventory.ini -m ping
 ```
 
-Wait for `lab-control`, `lab-app1`, and `lab-app2` to reach the `Started` state:
-
-![Docker Compose creating and starting the lab containers](docs/02-start-lab.png)
-
-Check the running containers at any time with `docker compose ps`.
+Both servers should answer `pong`.
 
 ### 4. Run the playbook
 
@@ -98,108 +107,120 @@ Check the running containers at any time with `docker compose ps`.
 docker compose exec control ansible-playbook -i inventory.ini site.yml
 ```
 
-The container's working directory is `/work` (the repository root), so relative paths work
-as shown. Absolute paths such as `/work/inventory.ini` and `/work/site.yml` also work.
+The playbook:
 
-![Playbook run against app1 and app2](docs/03-playbook-run.png)
+| Task | Module |
+|------|--------|
+| Update the apt cache | `apt` |
+| Install nginx, curl, htop | `apt` |
+| Create a `deploy` user | `user` |
+| Deploy the web page from a template | `template` |
+| Start nginx | `command` (with `creates:` so it is idempotent) |
+| Check the site responds | `uri` |
 
-Expected result: `ok=7 changed=4 unreachable=0 failed=0` on a fresh pair of targets.
-
-### 5. Verify the deployment
-
-Ad-hoc connectivity check:
+### 5. Run it again to prove idempotency
 
 ```bash
-docker compose exec control ansible web -i inventory.ini -m ping
+docker compose exec control ansible-playbook -i inventory.ini site.yml
 ```
 
-HTTP health check across both targets:
+The first run shows several `changed` tasks. The second run ends with `changed=0` for both servers. Ansible only changes what is not already in the desired state.
+
+### 6. Other useful commands
+
+```bash
+# Dry run: show what would change without changing anything
+docker compose exec control ansible-playbook -i inventory.ini site.yml --check --diff
+
+# One-off command on every server
+docker compose exec control ansible web -i inventory.ini -m command -a 'uptime'
+
+# View the page nginx serves
+docker compose exec control curl -s http://app1
+```
+
+## Bash health check
+
+`scripts/health_check.sh` calls each server over HTTP and checks for the page Ansible deployed. It prints one line per server and exits with code `0` only if every check passes, which is what pipelines and monitoring tools rely on.
 
 ```bash
 docker compose exec control bash scripts/health_check.sh
 ```
 
-Inspect the pages Ansible generated:
+Test a failure:
 
 ```bash
-docker compose exec control sh -c 'curl -s http://app1; curl -s http://app2'
+docker stop lab-app2
+docker compose exec control bash scripts/health_check.sh    # app2 reports FAIL
+docker start lab-app2
 ```
 
-![Verification: Ansible ping, health check, and deployed pages](docs/04-verify-deployment.png)
-
-The page served by nginx is rendered from `templates/index.html.j2`:
-
-![Deployed page on app1, rendered from the live HTTP response](docs/05-deployed-page.png)
-
-### 6. Tear down
-
-```bash
-docker compose down
-```
-
-This removes the containers and the lab network; your repository and SSH keys are untouched.
-
-## What `site.yml` does
-
-| Task | Module | Result |
-| --- | --- | --- |
-| Update apt cache | `ansible.builtin.apt` | Refreshes package metadata (valid for 1 hour) |
-| Install packages | `ansible.builtin.apt` | Installs `nginx`, `curl`, `htop` |
-| Create deploy user | `ansible.builtin.user` | Creates `deploy` with `/bin/bash` and a home directory |
-| Deploy index page | `ansible.builtin.template` | Renders `index.html.j2` to `/var/www/html/index.html` |
-| Start nginx | `ansible.builtin.command` | Starts nginx if `/run/nginx.pid` is absent |
-| Check the site responds | `ansible.builtin.uri` | Fails unless the response contains `Managed by Ansible` |
-
-## Configuration
-
-| Variable | Defined in | Default | Purpose |
-| --- | --- | --- | --- |
-| `app_user` | `site.yml` | `deploy` | User created on the targets and rendered in the page |
-| `packages` | `site.yml` | `[nginx, curl, htop]` | Packages installed by apt |
-| `ansible_user` | `inventory.ini` (`[web:vars]`) | `root` | SSH user used by Ansible |
-| `ansible_python_interpreter` | `inventory.ini` (`[web:vars]`) | `/usr/bin/python3` | Python interpreter on the targets |
-
-Override variables without editing the playbook using extra variables:
-
-```bash
-docker compose exec control ansible-playbook -i inventory.ini -e "app_user=admin" -e "packages=['nginx','curl']" site.yml
-```
-
-This single-line form works in Bash, PowerShell, and `cmd.exe`. If you prefer to split a
-command across lines, use `\` in Bash, `` ` `` in PowerShell, or `^` in `cmd.exe` — do not
-mix the shells' continuation characters.
-
-To add another target, add its hostname to the `[web]` group in `inventory.ini` and make sure
-the control container can reach it over the Docker network.
-
-## Notes and troubleshooting
-
-- **Changing the SSH key:** because `keys/lab_key.pub` is copied into the image at build time,
-  regenerate the key and rebuild the targets after replacing it:
-  ```bash
-  ssh-keygen -t ed25519 -f keys/lab_key -N ""
-  docker compose build --no-cache app1 app2
-  docker compose up -d
-  ```
-- **`Permission denied (publickey)`:** confirm `keys/lab_key` exists and is readable by root
-  inside the control container, then rebuild the targets as shown above.
-- **`apt` failures behind a corporate proxy:** the control image runs `update-ca-certificates`
-  and switches apt sources to HTTPS. A sample CA bundle is provided in `corp-root.crt`; it is
-  not currently copied into the image, so mount/copy it into the relevant Dockerfile if your
-  network performs TLS inspection.
-- **Shell script line endings:** `.gitattributes` forces `*.sh` to LF so the scripts run inside
-  Linux containers even when the repository is cloned on Windows.
-- **Security scope:** `ANSIBLE_HOST_KEY_CHECKING=False` and root SSH are used only to keep this
-  local lab simple. Do not reuse these settings for production hosts.
+After the restart, nginx is not running on `app2`. Running the playbook again repairs it, which shows the practical value of configuration management.
 
 ## Screenshots
 
-All screenshots are stored in [`docs/`](docs/):
+<!-- Save your screenshots in the docs/ folder with these names -->
 
-| File | What it shows |
-| --- | --- |
-| [`01-lab-topology.png`](docs/01-lab-topology.png) | Architecture of the Compose lab |
-| [`02-start-lab.png`](docs/02-start-lab.png) | `docker compose up -d` creating and starting the containers |
-| [`03-playbook-run.png`](docs/03-playbook-run.png) | Full `ansible-playbook` run and recap |
-| [`04-verify-deployment.png`](docs/04-verify-deployment.png) | `ansible ping`, health check, and deployed page contents |
-| [`05-deployed-page.png`](docs/05-deployed-page.png) | Page served by nginx, rendered from the live response |
+**Lab containers running**
+
+![Containers](docs/containers-running.png)
+
+**Ansible ping: both servers reply pong**
+
+![Ping](docs/ansible-ping.png)
+
+**First playbook run: tasks changed**
+
+![First run](docs/playbook-first-run.png)
+
+**Second playbook run: changed=0 (idempotent)**
+
+![Second run](docs/playbook-second-run.png)
+
+**Health check: all servers OK**
+
+![Health OK](docs/health-check-ok.png)
+
+**Health check: failure detected when a server is stopped**
+
+![Health fail](docs/health-check-fail.png)
+
+## Problems I hit and how I solved them
+
+| Problem | Cause | Fix |
+|---------|-------|-----|
+| `apt-get update` timed out during the image build (`Connection timed out`, `repository is not signed`) | My network interferes with plain HTTP downloads from the Debian mirrors | Built on a different network connection; the images are cached afterwards |
+| Control image build failed with `"/corp-root.crt": not found` | I had added a certificate `COPY` line that pointed at a file that does not exist in the `control/` build folder | Used the full `python:3.12` image, which needs no `apt` downloads, and removed the unneeded certificate lines |
+
+The lesson: read the exact failing line of a Docker build. Here the cached layers also showed that the other images had built correctly, so only one Dockerfile needed fixing.
+
+## What I learned
+
+- How an Ansible inventory, playbook, task, module, template, and variable fit together
+- Idempotency, and how to prove it by running a playbook twice
+- Why `creates:` makes a `command` task safe to repeat
+- Key-based SSH between containers on a private network
+- Writing a Bash script that returns an exit code other tools can act on
+- Isolating a lab so it cannot interfere with other work on the same machine
+
+## Possible improvements
+
+- Split the playbook into reusable **roles** (`common`, `nginx`)
+- Add handlers to reload nginx only when the template changes
+- Store secrets with **Ansible Vault**
+- Run the playbook from a CI pipeline (GitHub Actions or Jenkins)
+- Add a `serial:` rolling update so servers are changed one at a time
+- Point the same playbook at real cloud servers created with Terraform
+
+## Clean up
+
+This removes only this lab:
+
+```bash
+docker compose down --rmi local
+```
+
+## Author
+
+**Nilesh Katalkar**
+[LinkedIn](https://linkedin.com/in/nilesh-katalkar-984385195/) · [GitHub](https://github.com/nileshkatalkar)
